@@ -329,7 +329,7 @@ function resize(){
 	gBufferTexture2DFloat16 = device.createTexture({
 		size: [w,h], usage: usage, format: 'rgba16float'});
 	gBufferTextureAlbedo = device.createTexture({
-		size: [w,h], usage: usage, format: 'bgra8unorm'});
+		size: [w,h], usage: usage, format: 'rgba8unorm'});
 	depthTexture = device.createTexture({
 		size: [w,h], usage: usage, format: 'depth24plus'});
 }
