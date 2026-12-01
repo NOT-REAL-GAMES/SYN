@@ -4,6 +4,6 @@
     "cullMode": "none",
     "depthCompare": "less",
     "targets": [
-        {"format":"bgra8unorm"}
+        {"format":"rgba8unorm"}
     ]
 }
