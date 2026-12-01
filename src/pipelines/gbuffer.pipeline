@@ -5,7 +5,7 @@
     "depthCompare": "less",
     "targets": [
         {"format": "rgba16float"},
-        {"format": "bgra8unorm"}
+        {"format": "rgba8unorm"}
     ],
 
     "depthStencil": {
