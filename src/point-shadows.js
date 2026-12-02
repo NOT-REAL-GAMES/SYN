@@ -4,6 +4,7 @@ const shadowSize = 512;
 const facesPerLight = 6;
 const shadowNear = 0.5;
 export const pointLightStride = 8;
+export const shadowGuardTexels = 8;
 
 export async function createPointShadows(device, modelLayout, lightBuffer, lightCount) {
     const shadowLightCount = Math.min(lightCount, Math.floor(device.limits.maxTextureArrayLayers / facesPerLight));
@@ -55,8 +56,8 @@ export async function createPointShadows(device, modelLayout, lightBuffer, light
         vertex: {
             module,
             entryPoint: 'main',
-            // Draw two extra texels past each cube edge for the lighting filter.
-            constants: { faceScale: 1 - 4 / shadowSize },
+            // Leave texels past each cube edge for the lighting filter.
+            constants: { faceScale: 1 - 2 * shadowGuardTexels / shadowSize },
             buffers: [{
                 arrayStride: 12,
                 attributes: [{ shaderLocation: 0, offset: 0, format: 'float32x3' }],

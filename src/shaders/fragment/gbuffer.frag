@@ -4,7 +4,8 @@ struct Camera {
 }
 
 struct LightData {
-    position: vec4<f32>,
+    position: vec3<f32>,
+    size: f32,
     color: vec3<f32>,
     radius: f32,
 }
@@ -135,7 +136,7 @@ fn main(
                 let lightCount = min(reliefLightCount, arrayLength(&lightsBuffer.lights));
                 for (var i = 0u; i < lightCount; i++) {
                     let light = lightsBuffer.lights[i];
-                    let toLight = light.position.xyz - worldPosition;
+                    let toLight = light.position - worldPosition;
                     let squaredDistance = dot(toLight, toLight);
                     if (squaredDistance > 0.000001 && squaredDistance < light.radius * light.radius) {
                         visibility[i] = relief_visibility(hit, worldToTangent * normalize(toLight), scale, footprint);

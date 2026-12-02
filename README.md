@@ -8,6 +8,8 @@
 
 Add a point light to an object's `components` inside `gameObjects`. Its position follows the object's world transform, including any parent. `radius` defaults to `100` scene units. RGB values above `1` make the light brighter, and `enabled: false` turns it off.
 
+`size` is the emitter radius in world units. Larger emitters soften shadow edges, especially as a shadow travels farther from what casts it. A size of `0`, the default, uses the small fixed shadow filter. Scripts can animate `size` like any other light property.
+
 ```json
 {
     "testLight": {
@@ -18,7 +20,7 @@ Add a point light to an object's `components` inside `gameObjects`. Its position
             "scale": [1, 1, 1]
         },
         "components": {
-            "light": { "type": "point", "color": [2.2, 0.88, 0.35], "radius": 16 },
+            "light": { "type": "point", "color": [2.2, 0.88, 0.35], "radius": 16, "size": 0.35 },
             "script": { "source": "./src/scripts/flicker.js" }
         }
     }

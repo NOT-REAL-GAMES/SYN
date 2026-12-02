@@ -1,5 +1,6 @@
 struct LightData {
-    position: vec4<f32>,
+    position: vec3<f32>,
+    size: f32,
     color: vec3<f32>,
     radius: f32,
 }
@@ -33,7 +34,7 @@ fn main(
 ) -> @builtin(position) vec4<f32> {
     let light = lightsBuffer.lights[layer / 6u];
     let worldPosition = (modelMatrix * vec4(position, 1.0)).xyz;
-    let projected = face_space(worldPosition - light.position.xyz, layer % 6u);
+    let projected = face_space(worldPosition - light.position, layer % 6u);
     let near = 0.5;
     let clipDepth = (projected.z - near) * light.radius / (light.radius - near);
     return vec4(projected.xy * faceScale, clipDepth, projected.z);

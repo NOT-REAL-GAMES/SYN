@@ -2,7 +2,7 @@ import { update } from './base.js';
 import { getJSON, getRaw } from './io.js';
 import { glm, mat4, quat } from './math.js';
 import { loadSceneMeshes, meshKey } from './meshes.js';
-import { createPointShadows, pointLightStride } from './point-shadows.js';
+import { createPointShadows, pointLightStride, shadowGuardTexels } from './point-shadows.js';
 import { mainScene } from './scenes.js';
 import { createSolidColorTexture } from './utils.js';
 
@@ -65,12 +65,12 @@ async function loadPipeline(name) {
     };
 }
 
-function createPipeline({ config, vertex, fragment }, layouts, targets = config.targets) {
+function createPipeline({ config, vertex, fragment }, layouts, targets = config.targets, fragmentConstants) {
     return device.createRenderPipelineAsync({
         label: config.name,
         layout: device.createPipelineLayout({ bindGroupLayouts: layouts }),
         vertex,
-        fragment: { ...fragment, targets },
+        fragment: { ...fragment, targets, constants: fragmentConstants },
         primitive: { frontFace: 'cw', cullMode: config.cullMode, topology: 'triangle-list' },
         depthStencil: config.depthStencil,
     });
@@ -270,7 +270,7 @@ async function initialize() {
 
     const [gBufferPipeline, deferredPipeline] = await Promise.all([
         createPipeline(gBufferSource, [modelLayout, materialLayout, cameraLayout]),
-        createPipeline(deferredSource, [lightingCameraLayout, gBufferLayout, lightLayout], [{ format }]),
+        createPipeline(deferredSource, [lightingCameraLayout, gBufferLayout, lightLayout], [{ format }], { shadowGuardTexels }),
     ]);
 
     const cameraData = new Float32Array(20);
@@ -447,7 +447,9 @@ function updateLights(current) {
         lightData[offset] = validPosition ? world[12] : 0;
         lightData[offset + 1] = validPosition ? world[13] : 0;
         lightData[offset + 2] = validPosition ? world[14] : 0;
-        lightData[offset + 3] = 1;
+        const size = light?.size;
+        const emitterRadius = Number.isFinite(size) ? Math.fround(size) : 0;
+        lightData[offset + 3] = Number.isFinite(emitterRadius) && emitterRadius > 0 ? emitterRadius : 0;
         for (let channel = 0; channel < 3; channel++) {
             const value = light?.color?.[channel] ?? 1;
             const color = Number.isFinite(value) ? Math.fround(value) : 0;

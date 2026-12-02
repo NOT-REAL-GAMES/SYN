@@ -10,7 +10,7 @@
 			},
 			"components":{
 				"camera": {
-					"fov" : 45
+					"fov" : 90
 				}
 			}
 		},
@@ -114,7 +114,8 @@
 				"light": {
 					"type": "point",
 					"color": [2.2,0.88,0.35],
-					"radius": 16
+					"radius": 16,
+					"size": 0.35
 				},
 				"script": {
 					"source": "./src/scripts/flicker.js"
@@ -133,7 +134,8 @@
 				"light": {
 					"type": "point",
 					"color": [0,1,0],
-					"radius": 100
+					"radius": 100,
+					"size": 1.1
 				},
 				"script": {
 					"source": "./src/scripts/orbit.js",
