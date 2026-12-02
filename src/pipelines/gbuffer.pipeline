@@ -5,6 +5,7 @@
     "depthCompare": "less",
     "targets": [
         {"format": "rgba16float"},
+        {"format": "rgba8unorm"},
         {"format": "rgba8unorm"}
     ],
 

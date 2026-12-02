@@ -482,7 +482,7 @@ export function fromMat3(m) {
  * @returns {quat} out
  * @function
  */
-export function fromEuler(x, y, z, order = math.glm.ANGLE_ORDER) {
+export function fromEuler(x, y, z, order = math.glm.ANGLE_ORDER, out = create()) {
   let halfToRad = Math.PI / 360;
   x *= halfToRad;
   z *= halfToRad;
@@ -494,8 +494,6 @@ export function fromEuler(x, y, z, order = math.glm.ANGLE_ORDER) {
   let cy = Math.cos(y);
   let sz = Math.sin(z);
   let cz = Math.cos(z);
-
-  var out = create();
 
   switch (order) {
     case "xyz":

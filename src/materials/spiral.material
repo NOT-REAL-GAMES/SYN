@@ -1,0 +1,12 @@
+{
+    "name": "spiral",
+    "parallaxScale": 0.11,
+    "normalStrength": 0.78,
+    "invertHeight": true,
+    "normalYSign": 1,
+    "buffers": [
+        { "name": "albedo", "color": [0.73, 0.63, 0.55, 1] },
+        { "name": "normal", "textureSrc": "./src/textures/spiral_normal.png" },
+        { "name": "height", "textureSrc": "./src/textures/spiral_height.png" }
+    ]
+}

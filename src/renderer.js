@@ -1,874 +1,509 @@
-export var device;
-export var context;
+import { update } from './base.js';
+import { getJSON, getRaw } from './io.js';
+import { glm, mat4, quat } from './math.js';
+import { loadSceneMeshes, meshKey } from './meshes.js';
+import { createPointShadows, pointLightStride } from './point-shadows.js';
+import { mainScene } from './scenes.js';
+import { createSolidColorTexture } from './utils.js';
 
-export var contextTexture;
-export var depthTexture;
+export let device;
+export let canvas;
+export let context;
+export let contextTexture;
+export let depthTexture;
 
-export var canvas;
+const resolutionScale = 1;
+const matrixSize = 16 * Float32Array.BYTES_PER_ELEMENT;
+const modelSize = 2 * matrixSize;
+const vectorSize = 4 * Float32Array.BYTES_PER_ELEMENT;
+const defaultLightRadius = 100;
+const origin = [0, 0, 0];
+const unitScale = [1, 1, 1];
+const identityTransform = { position: origin, rotation: origin, scale: unitScale };
+const unvisited = 0;
+const pending = 1;
+const resolved = 2;
 
-var pipelinePaths = ["./src/pipelines/deferred.pipeline","./src/pipelines/gbuffer.pipeline"]
-var pipelines = {}
+let state;
+let initialization;
+let frameId;
 
-import * as syn from './base.js'
-
-var transformBuffer = {};
-
-//TODO: make into an object of objects
-var buffers = [{}];
-
-var materialsLoaded = {};
-
-const BindingLayoutType = {
-	Buffer: "buffer",
-	Sampler: "sampler",
-	Texture: "texture"
+function createDataBuffer(label, size, usage = GPUBufferUsage.UNIFORM) {
+    return device.createBuffer({ label, size, usage: usage | GPUBufferUsage.COPY_DST });
 }
 
-const TextureSampleType = {
-	Depth: "depth",
-	Float: "float",
-	UnfilterableFloat: "unfilterable-float",
+function createGroup(label, layout, resources) {
+    return device.createBindGroup({
+        label,
+        layout,
+        entries: resources.map((resource, binding) => ({ binding, resource })),
+    });
 }
 
-const BufferType = {
-	Uniform: "uniform",
-	Storage: "storage",
-	ReadOnlyStorage: "read-only-storage"
+function createLayout(label, visibility, bindings) {
+    return device.createBindGroupLayout({
+        label,
+        entries: bindings.map((entry, binding) => ({ binding, visibility, ...entry })),
+    });
 }
 
-var sampler;
-
-var gc = new FinalizationRegistry(message => render());
-
-export async function initializeBuffer(name,subbuffers=[{}],index,includeInLayout=true){
-	for(var i=buffers.length;i<index+1;++i){
-		buffers.push({})
-	}
-	buffers[index][name] = {};
-
-	buffers[index][name].buffer = {};
-	buffers[index][name].binding = {};
-
-	buffers[index][name].bindGroupEntries = [];
-	buffers[index][name].bindGroupLayoutEntries = [];
-
-	for(var j=0;j<Object.values(subbuffers).length;++j)
-	{
-		var currentSubBuffer = Object.values(subbuffers)[j]
-			
-			if(currentSubBuffer.bindingLayoutType===BindingLayoutType.Buffer){
-			
-				buffers[index][name].buffer[currentSubBuffer.name] = device.createBuffer({
-					usage: currentSubBuffer.usage,
-					size: currentSubBuffer.size
-				});
-
-				buffers[index][name].binding[currentSubBuffer.name] = {
-					buffer: buffers[index][name].buffer[currentSubBuffer.name],
-					size: currentSubBuffer.size,
-					offset: 0
-				};
-			}
-
-		if(currentSubBuffer.bindingLayoutType===BindingLayoutType.Buffer){
-
-			buffers[index][name].bindGroupEntries.push({
-				resource: buffers[index][name].binding[currentSubBuffer.name],
-				binding: j
-			});
-		} else if (currentSubBuffer.bindingLayoutType===BindingLayoutType.Sampler){
-			buffers[index][name].bindGroupEntries.push({
-				resource: sampler,
-				binding: j
-			});
-		} else if (currentSubBuffer.bindingLayoutType===BindingLayoutType.Texture){
-			
-
-			buffers[index][name].bindGroupEntries.push({
-				resource: currentSubBuffer.texture,
-				binding: j
-			});
-		}
-
-		await buffers[index][name].bindGroupLayoutEntries.push({
-			visibility: currentSubBuffer.visibility,
-			binding: j
-		});
-		
-		if(currentSubBuffer.bindingLayoutType===BindingLayoutType.Buffer){
-			var bla = currentSubBuffer.bufferType;
-			buffers[index][name].bindGroupLayoutEntries[j].buffer = { type: bla };
-		} else if (currentSubBuffer.bindingLayoutType===BindingLayoutType.Sampler){
-			buffers[index][name].bindGroupLayoutEntries[j].sampler = { type: "filtering" };
-		} else if (currentSubBuffer.bindingLayoutType===BindingLayoutType.Texture){
-			buffers[index][name].bindGroupLayoutEntries[j].texture = { sampleType: currentSubBuffer.textureSampleType };		
-		}
-		
-
-
-	}
-
-	buffers[index][name].bindGroupLayout = 
-		await device.createBindGroupLayout({
-			entries: buffers[index][name].bindGroupLayoutEntries
-		});
-
-	buffers[index][name].bindGroup = 
-		await device.createBindGroup({
-			layout: buffers[index][name].bindGroupLayout,
-			entries: buffers[index][name].bindGroupEntries
-		});
-
-	buffers[index][name].includeInLayout = includeInLayout;
-
-	return buffers[index][name].bindGroup
+async function loadPipeline(name) {
+    const config = await getJSON(`./src/pipelines/${name}.pipeline`);
+    const shader = await getJSON(config.shader);
+    const [vertex, fragment] = await Promise.all([getRaw(shader.vertex), getRaw(shader.fragment)]);
+    return {
+        config,
+        vertex: {
+            module: device.createShaderModule({ label: shader.vertex, code: vertex }),
+            entryPoint: 'main',
+            buffers: shader.vertexBuffers,
+        },
+        fragment: {
+            module: device.createShaderModule({ label: shader.fragment, code: fragment }),
+            entryPoint: 'main',
+        },
+    };
 }
 
-async function initializeTransforms(){
-	var obj = Object.keys(syn.scenes.gameObjects[0]);
-	for(var i=0;i<obj.length;++i){			
-
-		await initializeBuffer(
-			obj[i],
-			[{name: "modelMatrix",
-			size: 4*16,
-			usage: GPUBufferUsage.UNIFORM | 
-					GPUBufferUsage.COPY_DST,
-			visibility: GPUShaderStage.VERTEX,
-			bindingLayoutType: BindingLayoutType.Buffer
-		}],1,i==0?true:false
-		)
-	}
+function createPipeline({ config, vertex, fragment }, layouts, targets = config.targets) {
+    return device.createRenderPipelineAsync({
+        label: config.name,
+        layout: device.createPipelineLayout({ bindGroupLayouts: layouts }),
+        vertex,
+        fragment: { ...fragment, targets },
+        primitive: { frontFace: 'cw', cullMode: config.cullMode, topology: 'triangle-list' },
+        depthStencil: config.depthStencil,
+    });
 }
 
-async function initializeLights() {
-	
+function materialName(object) {
+    const name = object.components?.renderer?.materials?.[0];
+    return typeof name === 'string' && name ? name : null;
 }
 
-async function initializeMaterials(){
-	var obj = Object.values(syn.scenes.gameObjects[0]);
-	for(var i=0;i<obj.length;++i){			
-		var bufParams = [];
-		if(obj[i].components.renderer===undefined){continue;}
-		//console.log(obj[i].components)
-		if(obj[i].components.renderer.materials.length>0){
-			
-			var materials = obj[i].components.renderer.materials;
+async function loadTextureView(source, format) {
+    const response = await fetch(source);
+    if (!response.ok) throw new Error(`Could not load texture ${source} (${response.status})`);
 
-			for(var j=0;j<materials.length;++j){
-				
-				if(Object.keys(materials[j]).length==0){
-					continue;
-				}
-				var mat = await syn.io.getJSON("./src/materials/"+materials[j]+".material")
-								
-				materialsLoaded[materials[j]] = materials[j];
-
-				var bufferName = mat.name;
-				
-				//var bufParam = [{}];				
-
-				for(var k=0;k<mat.buffers.length;++k){	
-					bufParams.push({})
-					var bufParam = bufParams[k];
-					
-					var buf = mat.buffers[k]
-
-					bufParam.name = buf["name"];
-
-					console.log(buf)
-
-					if(buf.size !== undefined){
-						bufParam.size = buf.size;
-					}
-
-					if(buf.usage !== undefined){
-						//TODO: implement all use cases
-						if(buf.usage == ["UNIFORM","COPY_DST"]){
-							bufParam.usage = 
-								GPUTextureUsage.UNIFORM|
-								GPUTextureUsage.COPY_DST;
-						}
-					}
-
-					if(buf.visibility=="fragment"){
-						bufParam.visibility = GPUShaderStage.FRAGMENT;
-					}
-					
-
-					bufParam.bindingLayoutType = buf.bindingLayoutType;
-					
-					bufParam.textureSampleType = buf.textureSampleType;
-					
-					if(buf.bindingLayoutType=="texture"){
-						if(buf.textureSrc === null){
-							var bla = await syn.utils.createSolidColorTexture(
-								buf.color[0], buf.color[1],
-								buf.color[2], buf.color[3]
-							)
-							bufParam.texture = bla.createView()
-						}
-					}
-				console.log(bufParam)
-				}
-			}
-			console.log(bufParams)
-			materialsLoaded[materials[0]] = await initializeBuffer(bufferName,bufParams,1,false);
-		}
-	}
+    const decodeOptions = { colorSpaceConversion: 'none', premultiplyAlpha: 'none' };
+    const image = await createImageBitmap(await response.blob(), decodeOptions);
+    let texture;
+    try {
+        const mipLevelCount = Math.floor(Math.log2(Math.max(image.width, image.height))) + 1;
+        texture = device.createTexture({
+            label: source,
+            size: [image.width, image.height],
+            mipLevelCount,
+            format,
+            usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST | GPUTextureUsage.RENDER_ATTACHMENT,
+        });
+        for (let mipLevel = 0; mipLevel < mipLevelCount; mipLevel++) {
+            const width = Math.max(1, image.width >> mipLevel);
+            const height = Math.max(1, image.height >> mipLevel);
+            const mip = mipLevel === 0 ? image : await createImageBitmap(image, {
+                ...decodeOptions,
+                resizeWidth: width,
+                resizeHeight: height,
+                resizeQuality: 'high',
+            });
+            try {
+                device.queue.copyExternalImageToTexture({ source: mip }, { texture, mipLevel }, [width, height]);
+            } finally {
+                if (mip !== image) mip.close();
+            }
+        }
+        return texture.createView();
+    } catch (error) {
+        texture?.destroy();
+        throw error;
+    } finally {
+        image.close();
+    }
 }
 
-export async function init(){
+async function loadMaterials(objects, layout) {
+    const sampler = device.createSampler({
+        addressModeU: 'repeat',
+        addressModeV: 'repeat',
+        magFilter: 'linear',
+        minFilter: 'linear',
+        mipmapFilter: 'linear',
+    });
+    const [flatNormal, flatHeight] = await Promise.all([
+        createSolidColorTexture(128 / 255, 128 / 255, 1, 1),
+        createSolidColorTexture(1, 1, 1, 1),
+    ]);
+    const flatNormalView = flatNormal.createView();
+    const flatHeightView = flatHeight.createView();
+    const textures = new Map();
+    function textureView(source, format) {
+        const key = `${format}:${source}`;
+        if (!textures.has(key)) textures.set(key, loadTextureView(source, format));
+        return textures.get(key);
+    }
 
-	var adapter = await navigator.gpu.requestAdapter();
-	device = await adapter.requestDevice();
+    const names = new Set(objects.map(materialName));
+    names.add(null);
+    const materials = await Promise.all(Array.from(names, async name => {
+        const material = name ? await getJSON(`./src/materials/${name}.material`) : null;
+        const slots = material?.buffers ?? [];
+        const albedo = slots.find(slot => slot.name === 'albedo');
+        const normalSource = slots.find(slot => slot.name === 'normal')?.textureSrc;
+        const heightSource = slots.find(slot => slot.name === 'height')?.textureSrc;
+        const [albedoView, normalView, heightView] = await Promise.all([
+            albedo?.textureSrc ? textureView(albedo.textureSrc, 'rgba8unorm-srgb') :
+                createSolidColorTexture(...(albedo?.color ?? [0.6, 0.6, 0.6, 1])).then(texture => texture.createView()),
+            normalSource ? textureView(normalSource, 'rgba8unorm') : flatNormalView,
+            heightSource ? textureView(heightSource, 'rgba8unorm') : flatHeightView,
+        ]);
 
-	canvas = document.querySelector("#syn");
-	context = canvas.getContext("webgpu");
-
-	context.configure({ 
-		device: device, 
-		format: navigator.gpu.getPreferredCanvasFormat(), 
-		usage: GPUTextureUsage.COPY_SRC |
-			GPUTextureUsage.RENDER_ATTACHMENT
-	});
-
-	sampler = device.createSampler({
-		addressModeU: 'repeat',
-		addressModeV: 'repeat',
-		magFilter: 'nearest',
-		minFilter: 'nearest',
-	});
-
-	//tHeRe'S gOt tO bE A bEtTeR wAy!!!
-
-	await initializeBuffer(
-		"transform",[{
-			name: "projMatrix",
-			size: 4*16,
-			usage: GPUBufferUsage.UNIFORM | 
-					GPUBufferUsage.COPY_DST,
-			visibility: GPUShaderStage.VERTEX,
-			bindingLayoutType: BindingLayoutType.Buffer,
-			bufferType: BufferType.Uniform
-		}
-	],1,true
-	);
-
-	await initializeBuffer(
-		"transform",[{
-			name: "projMatrix",
-			size: 4*16,
-			usage: GPUBufferUsage.UNIFORM | 
-					GPUBufferUsage.COPY_DST,
-			visibility: GPUShaderStage.FRAGMENT,
-			bindingLayoutType: BindingLayoutType.Buffer,
-			bufferType: BufferType.Uniform
-		},{
-			name: "resolutionScale",
-			size: 4,
-			usage: GPUBufferUsage.UNIFORM | 
-					GPUBufferUsage.COPY_DST,
-			visibility: GPUShaderStage.FRAGMENT,
-			bindingLayoutType: BindingLayoutType.Buffer,
-			bufferType: BufferType.Uniform
-		}
-	],0,true
-	);
-
-	
-
-	var bla = await syn.utils.createSolidColorTexture(0.6,0.6,0.6,1);
-	
-	await initializeBuffer("default", [{
-		name: "sampler",
-		visibility: GPUShaderStage.FRAGMENT,
-		bindingLayoutType: BindingLayoutType.Sampler
-	},{
-		name: "albedo",
-		visibility: GPUShaderStage.FRAGMENT,
-		bindingLayoutType: BindingLayoutType.Texture,
-		texture: bla.createView()
-	}],1);
-
-	await resize();
-
-	await updateGBufferTextures();
-
-	await initializeBuffer(
-		"lights",[{
-			name: "lights",
-			size: 8*8*3,
-			usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST,
-			visibility: GPUShaderStage.FRAGMENT |
-				GPUShaderStage.COMPUTE,
-			bindingLayoutType: BindingLayoutType.Buffer,
-			bufferType: BufferType.ReadOnlyStorage
-		}
-	],0,true
-	);
-	
-	await initializeMaterials();
-
-	await initializeTransforms();
-
-	await createPipelines();
-	
-	setInterval(render,20);
-
+        const parameters = new Float32Array([
+            heightSource ? Math.max(0, material.parallaxScale ?? 0.05) : 0,
+            normalSource ? Math.max(0, material.normalStrength ?? 1) : 0,
+            material?.invertHeight ? 1 : 0,
+            material?.normalYSign < 0 ? -1 : 1,
+        ]);
+        const label = name ?? 'Default material';
+        const buffer = createDataBuffer(`${label} parameters`, vectorSize);
+        device.queue.writeBuffer(buffer, 0, parameters);
+        return [name, createGroup(label, layout, [sampler, albedoView, normalView, heightView, { buffer }])];
+    }));
+    return new Map(materials);
 }
 
-var resolutionScale = new Float32Array(1);
-//TODO: dynamic resolution scaling
-//console.log(performance.memory.jsHeapSizeLimit/1024/1024/1024);
-resolutionScale[0] = 1.5;
-
-function resize(){
-	var w = canvas.clientWidth/resolutionScale[0]; var h = canvas.clientHeight/resolutionScale[0];
-	var usage = GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING
-	gBufferTexture2DFloat16 = device.createTexture({
-		size: [w,h], usage: usage, format: 'rgba16float'});
-	gBufferTextureAlbedo = device.createTexture({
-		size: [w,h], usage: usage, format: 'rgba8unorm'});
-	depthTexture = device.createTexture({
-		size: [w,h], usage: usage, format: 'depth24plus'});
+function prepareTransforms(scene) {
+    const nodes = new Map();
+    const transforms = [];
+    const pointLights = [];
+    for (const [name, object] of Object.entries(scene)) {
+        const node = { object, parent: undefined, world: null, visit: unvisited };
+        nodes.set(name, node);
+        transforms.push(node);
+        if (object.components?.light?.type === 'point') pointLights.push(node);
+    }
+    return { nodes, transforms, pointLights, transformStack: new Array(transforms.length) };
 }
 
-onresize = async function(){
-	await resize();
+function prepareDraws(transforms, meshes, materials, modelLayout) {
+    const draws = [];
+    for (const node of transforms) {
+        const renderable = node.object.components?.renderer;
+        if (renderable) {
+            draws.push({
+                node,
+                mesh: meshes.get(meshKey(renderable)),
+                materialGroup: materials.get(materialName(node.object)),
+            });
+        } else {
+            node.world = new Float32Array(16);
+        }
+    }
+
+    const alignment = device.limits.minUniformBufferOffsetAlignment;
+    const stride = Math.ceil(modelSize / alignment) * alignment;
+    const modelData = new Float32Array(Math.max(1, draws.length) * stride / Float32Array.BYTES_PER_ELEMENT);
+    const modelBuffer = createDataBuffer('Model and normal matrices', modelData.byteLength);
+    for (const [index, draw] of draws.entries()) {
+        const offset = index * stride;
+        draw.node.world = new Float32Array(modelData.buffer, offset, 16);
+        draw.node.normal = new Float32Array(modelData.buffer, offset + matrixSize, 16);
+        draw.modelGroup = createGroup('Model transform', modelLayout, [
+            { buffer: modelBuffer, offset, size: modelSize },
+        ]);
+    }
+
+    return { draws, modelData, modelBuffer };
 }
 
-async function updateGBufferTextures(){
-	gBufferTextureViews = await []
-
-	  gBufferTextureViews = await [
-		await gBufferTexture2DFloat16.createView(),
-		await gBufferTextureAlbedo.createView(),
-		await depthTexture.createView(),
-	];
-
-	  await initializeBuffer("gbuffer",
-	[{
-		name: "albedo",
-		visibility: GPUShaderStage.FRAGMENT,
-		bindingLayoutType: BindingLayoutType.Texture,
-		textureSampleType: TextureSampleType.UnfilterableFloat,
-		texture: gBufferTextureViews[0]
-	},{
-		name: "normal",
-		visibility: GPUShaderStage.FRAGMENT,
-		bindingLayoutType: BindingLayoutType.Texture,
-		textureSampleType: TextureSampleType.UnfilterableFloat,
-		texture: gBufferTextureViews[1]
-	},{
-		name: "depth",
-		visibility: GPUShaderStage.FRAGMENT,
-		bindingLayoutType: BindingLayoutType.Texture,
-		textureSampleType: TextureSampleType.Depth,
-		texture: gBufferTextureViews[2]
-	},
-
-	],0,true
-		
-	)
-}
-	
-var gBufferTextureViews;
-var gBufferTexture2DFloat16;
-var gBufferTextureAlbedo;
-//  TEACH THIS vvv
-
-//	var bar;
-
-//	var foo = bar = {};
-
-//	foo.key = "value";
-
-//	console.log(bar.key);
-
-
-var colorAttachments;
-var depthAttachment;
-
-export async function getRecursiveTransform(obj){
-
-	var y = syn.math.mat4.identity();
-
-	if(obj.transform.parent!==""){
-		//console.log(await getRecursiveTransform(syn.scenes.gameObjects[0][obj.transform.parent]));
-		y = await getRecursiveTransform(syn.scenes.gameObjects[0][obj.transform.parent]);
-	} else {
-		return syn.math.mat4.fromRotationTranslationScaleOrigin(
-			syn.math.quat.fromEuler(
-				obj.transform.rotation[0],
-				obj.transform.rotation[1],
-				obj.transform.rotation[2]),
-			syn.math.vec3.fromValues(
-				obj.transform.position[0],
-				obj.transform.position[1],
-				obj.transform.position[2]),
-			syn.math.vec3.fromValues(
-				obj.transform.scale[0],
-				obj.transform.scale[1],
-				obj.transform.scale[2]),
-			syn.math.vec3.fromValues(
-				0,
-				0,
-				0));
-	}
-
-	//console.log(y)
-	var bla = syn.math.mat4.decompose(y);
-
-	//console.log(bla)
-
-	var x = syn.math.mat4.fromRotationTranslationScaleOrigin(
-		syn.math.quat.fromEuler(
-			obj.transform.rotation[0],
-			obj.transform.rotation[1],
-			obj.transform.rotation[2]),
-		syn.math.vec3.fromValues(
-			obj.transform.position[0],
-			obj.transform.position[1],
-			obj.transform.position[2]),
-		syn.math.vec3.fromValues(
-			obj.transform.scale[0],
-			obj.transform.scale[1],
-			obj.transform.scale[2]),
-		syn.math.vec3.fromValues(
-			0,
-			0,
-			0));	
-
-	//console.log(!syn.math.mat4.equals(x,y));
-
-	if(!syn.math.mat4.equals(x,y)){		
-		x = syn.math.mat4.translate(y,obj.transform.position);
-		x = syn.math.mat4.rotateX(x,obj.transform.rotation[0]/57.2958)
-		x = syn.math.mat4.rotateY(x,obj.transform.rotation[1]/57.2958)
-		x = syn.math.mat4.rotateZ(x,obj.transform.rotation[2]/57.2958)
-		x = syn.math.mat4.scale(x,obj.transform.scale)
-	//x = syn.math.mat4.transpose(x);
-
-	//x = syn.math.mat4.multiply(x,bla.pos)
-
-
-	//x = syn.math.mat4.translate(x,bla.pos) 
-
-	///x = syn.math.mat4.scale(x,bla.scl);
-	}
-
-	return x;
-}
-
-export async function render(){	
-
-	await getBuffersFromGameObjects();
-
-	await syn.update();
-	await updateGBufferTextures();
-
-	canvas.width = canvas.clientWidth;
-	canvas.height = canvas.clientHeight;
-
-	contextTexture = context.getCurrentTexture();
-	/*depthTexture = device.createTexture({
-		size: [contextTexture.width,contextTexture.height,1],
-		usage:  GPUTextureUsage.COPY_SRC | 
-			GPUTextureUsage.RENDER_ATTACHMENT,
-		format: 'depth24plus-stencil8',
-		dimension: '2d'
-	});*/
-
-	var encoder = await device.createCommandEncoder();
-
-
-	colorAttachments = [{
-		view: gBufferTextureViews[0],
-		clearValue: {r:0.5,g:0.5,b:1,a:1},
-		loadOp: 'clear',
-		storeOp: 'store'
-	},
-	{
-		view: gBufferTextureViews[1],
-		clearValue: {r:0.0,g:0.0,b:0,a:1},
-		loadOp: 'clear',
-		storeOp: 'store'
-	},
-];
-
-	depthAttachment = {
-		view: gBufferTextureViews[2],
-		depthClearValue: 1,
-		depthLoadOp: 'clear',
-		depthStoreOp: 'store',
-	}
-
-	var pass = encoder.beginRenderPass({
-		colorAttachments: colorAttachments,
-		depthStencilAttachment: depthAttachment
-	});
-
-	var projmat = syn.math.mat4.perspective(syn.scenes.gameObjects[0]["camera"].components.camera.fov/57.296, canvas.clientWidth/canvas.clientHeight, .1, 1000000.0);
-
-	projmat = syn.math.mat4.rotateX(projmat,syn.scenes.gameObjects[0]["camera"].transform.rotation[0]/57.296)
-	projmat = syn.math.mat4.rotateY(projmat,syn.scenes.gameObjects[0]["camera"].transform.rotation[1]/57.296)
-	projmat = syn.math.mat4.rotateZ(projmat,syn.scenes.gameObjects[0]["camera"].transform.rotation[2]/57.296)
-
-	projmat = syn.math.mat4.translate(projmat,syn.scenes.gameObjects[0]["camera"].transform.position);
-	
-	device.queue.writeBuffer(buffers[1]["transform"].buffer["projMatrix"], 0, projmat);
-	device.queue.writeBuffer(buffers[0]["transform"].buffer["projMatrix"], 0, syn.math.mat4.invert(projmat));
-
-	device.queue.writeBuffer(buffers[0]["transform"].buffer["resolutionScale"], 0, resolutionScale);
-
-
-	//TODO: properly implement this through scenes
-	var light = new Float32Array(8);
-	light[0] = Math.sin((Date.now()+Math.PI/3)/300)*10-75;
-	light[1] = 0;
-	light[2] = Math.cos((Date.now()+Math.PI/3)/300)*10; //z
-	light[3] = 1
-
-	light[4] = 1;
-	light[5] = 0;
-	light[6] = 0;
-	light[7] = 100;
-
-	var light2 = new Float32Array(8);
-	light2[0] = Math.sin((Date.now()+Math.PI/3*2)/300)*10-50;
-	light2[1] = 0;
-	light2[2] = Math.cos((Date.now()+Math.PI/3*2)/300)*10+25; //z
-	light2[3] = 1
-
-	light2[4] = 0;
-	light2[5] = 1;
-	light2[6] = 0;
-	light2[7] = 100;
-
-	var light3 = new Float32Array(8);
-	light3[0] = Math.sin((Date.now()+Math.PI/3*3)/300)*10-50;
-	light3[1] = 0;
-	light3[2] = Math.cos((Date.now()+Math.PI/3*3)/300)*10-25; //z
-	light3[3] = 1
-
-	light3[4] = 0;
-	light3[5] = 0;
-	light3[6] = 1;
-	light3[7] = 100;
-
-
-	device.queue.writeBuffer(buffers[0]["lights"].buffer["lights"], 0, light);
-	device.queue.writeBuffer(buffers[0]["lights"].buffer["lights"], 8*8*1, light2);
-	device.queue.writeBuffer(buffers[0]["lights"].buffer["lights"], 8*8*2, light3);
-
-
-	pass.setPipeline(pipelines["gbuffer"]);
-
-
-	for(var a=0;a<Object.values(syn.scenes.gameObjects[0]).length;++a){
-
-		var obj = Object.values(syn.scenes.gameObjects[0])[a];
-		var ren = obj.components.renderer;		
-		
-		if(ren===undefined){
-			continue;
-		}
-
-		var name = Object.keys(syn.scenes.gameObjects[0])[a];
-
-		//TODO: implement parent transforms
-		var rotmat = await getRecursiveTransform(syn.scenes.gameObjects[0][name]);
-
-		//console.log(name+","+rotmat)
-		device.queue.writeBuffer(buffers[1][name].buffer["modelMatrix"], 0, rotmat);
-
-		pass.setBindGroup(0,buffers[1][name].bindGroup);
-		pass.setBindGroup(2,buffers[1]["transform"].bindGroup);
-
-		if(Object.keys(ren.materials[0]).length>0){
-			pass.setBindGroup(1,materialsLoaded[ren.materials[0]]);
-		} else{
-			//console.log(name+" has no material, reverting to default.")
-			pass.setBindGroup(1,buffers[1]["default"].bindGroup);
-		}
-
-		pass.setVertexBuffer(0,ren.vertexBuffer);
-		pass.setVertexBuffer(1,ren.uvBuffer);
-		pass.setVertexBuffer(2,ren.faceNormalBuffer);
-		pass.setVertexBuffer(3,ren.vertexNormalBuffer);
-
-		pass.setIndexBuffer(ren.indexBuffer,'uint16')
-
-		pass.drawIndexed(ren.indexCount,1);
-	}
-
-	pass.end();
-
-	var deferredPass = encoder.beginRenderPass({
-		colorAttachments: [{
-			view: context.getCurrentTexture().createView(),
-			clearValue: { r: 1.0, g: 0.7, b: 0.8, a: 1.0 },
-			loadOp: 'clear',
-			storeOp: 'store',
-		}]
-	});
-
-	deferredPass.setPipeline(pipelines["deferred"]);
-	deferredPass.setBindGroup(0,buffers[0]["transform"].bindGroup)
-	deferredPass.setBindGroup(1,buffers[0]["gbuffer"].bindGroup)
-	deferredPass.setBindGroup(2,buffers[0]["lights"].bindGroup)
-
-
-	deferredPass.draw(6);
-
-	deferredPass.end();
-
-	await device.queue.submit([encoder.finish()]);
-	//requestAnimationFrame(render);
-
-	
+async function initialize() {
+    if (!navigator.gpu) throw new Error('SYN needs a browser with WebGPU enabled.');
+    const adapter = await navigator.gpu.requestAdapter();
+    if (!adapter) throw new Error('WebGPU could not find a graphics adapter.');
+    device = await adapter.requestDevice();
+
+    canvas = document.querySelector('#syn');
+    context = canvas.getContext('webgpu');
+    const format = navigator.gpu.getPreferredCanvasFormat();
+    context.configure({ device, format, usage: GPUTextureUsage.COPY_SRC | GPUTextureUsage.RENDER_ATTACHMENT });
+
+    const modelLayout = createLayout('Model', GPUShaderStage.VERTEX, [{ buffer: { minBindingSize: modelSize } }]);
+    const materialLayout = createLayout('Material', GPUShaderStage.FRAGMENT, [
+        { sampler: {} },
+        { texture: {} },
+        { texture: {} },
+        { texture: {} },
+        { buffer: { minBindingSize: vectorSize } },
+    ]);
+    const cameraLayout = createLayout('Geometry camera and lights', GPUShaderStage.FRAGMENT, [
+        { buffer: { minBindingSize: matrixSize + vectorSize }, visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT },
+        { buffer: { type: 'read-only-storage' } },
+    ]);
+    const lightingCameraLayout = createLayout('Lighting camera', GPUShaderStage.FRAGMENT, [
+        { buffer: {} },
+        { buffer: {} },
+    ]);
+    const gBufferLayout = createLayout('G-buffer textures', GPUShaderStage.FRAGMENT, [
+        { texture: { sampleType: 'unfilterable-float' } },
+        { texture: { sampleType: 'float' } },
+        { texture: { sampleType: 'depth' } },
+        { texture: { sampleType: 'float' } },
+    ]);
+    const lightLayout = createLayout('Point lights and shadow maps', GPUShaderStage.FRAGMENT, [
+        { buffer: { type: 'read-only-storage' } },
+        { texture: { sampleType: 'depth', viewDimension: '2d-array' } },
+        { sampler: { type: 'comparison' } },
+    ]);
+
+    const scene = mainScene.gameObjects;
+    const objects = Object.values(scene);
+    const graph = prepareTransforms(scene);
+    const lightCount = graph.pointLights.length;
+    const lightData = new Float32Array(Math.max(1, lightCount) * pointLightStride);
+    const lightBuffer = createDataBuffer('Point lights', lightData.byteLength, GPUBufferUsage.STORAGE);
+    const [meshes, materials, gBufferSource, deferredSource, shadows] = await Promise.all([
+        loadSceneMeshes(device, objects),
+        loadMaterials(objects, materialLayout),
+        loadPipeline('gbuffer'),
+        loadPipeline('deferred'),
+        createPointShadows(device, modelLayout, lightBuffer, lightCount),
+    ]);
+
+    const [gBufferPipeline, deferredPipeline] = await Promise.all([
+        createPipeline(gBufferSource, [modelLayout, materialLayout, cameraLayout]),
+        createPipeline(deferredSource, [lightingCameraLayout, gBufferLayout, lightLayout], [{ format }]),
+    ]);
+
+    const cameraData = new Float32Array(20);
+    const cameraBuffer = createDataBuffer('View projection and eye position', cameraData.byteLength);
+    const inverseCameraBuffer = createDataBuffer('Inverse view projection', matrixSize);
+    const outputSize = new Float32Array(2);
+    const outputSizeBuffer = createDataBuffer('Canvas size', outputSize.byteLength);
+    const gBufferPass = {
+        colorAttachments: [
+            { clearValue: [0, 0, 0, 0], loadOp: 'clear', storeOp: 'store' },
+            { clearValue: [0, 0, 0, 1], loadOp: 'clear', storeOp: 'store' },
+            { clearValue: [1, 1, 1, 1], loadOp: 'clear', storeOp: 'store' },
+        ],
+        depthStencilAttachment: { depthClearValue: 1, depthLoadOp: 'clear', depthStoreOp: 'store' },
+    };
+    const deferredPass = {
+        colorAttachments: [{ clearValue: [1, 0.7, 0.8, 1], loadOp: 'clear', storeOp: 'store' }],
+    };
+
+    state = {
+        ...graph,
+        ...prepareDraws(graph.transforms, meshes, materials, modelLayout),
+        camera: graph.nodes.get('camera'),
+        cameraBuffer,
+        cameraData,
+        inverseCameraBuffer,
+        viewProjection: cameraData.subarray(0, 16),
+        inverseViewProjection: new Float32Array(16),
+        rotation: new Float32Array(4),
+        localTransform: new Float32Array(16),
+        outputSize,
+        outputSizeBuffer,
+        lightData,
+        lightBuffer,
+        cameraGroup: createGroup('Geometry camera and lights', cameraLayout, [
+            { buffer: cameraBuffer },
+            { buffer: lightBuffer },
+        ]),
+        lightingCameraGroup: createGroup('Lighting camera', lightingCameraLayout, [
+            { buffer: inverseCameraBuffer },
+            { buffer: outputSizeBuffer },
+        ]),
+        lightGroup: createGroup('Point lights and shadow maps', lightLayout, [
+            { buffer: lightBuffer },
+            shadows.view,
+            shadows.sampler,
+        ]),
+        gBufferLayout,
+        gBufferFormats: [
+            ...gBufferSource.config.targets.map(target => target.format),
+            gBufferSource.config.depthStencil.format,
+        ],
+        gBufferTextures: [],
+        gBufferPipeline,
+        deferredPipeline,
+        gBufferPass,
+        deferredPass,
+        shadows,
+        submission: [null],
+    };
+
+    device.lost.then(info => {
+        cancelAnimationFrame(frameId);
+        state = undefined;
+        if (info.reason !== 'destroyed') console.error(`WebGPU device lost: ${info.message}`);
+    });
+    frameId = requestAnimationFrame(frame);
 }
 
-var vertexBuffers = Array()
-var vertexBufferDescs = []
-
-var uvBuffers = [];
-
-var indexBuffers = [];
-
-var totalIndex = [];
-
-export async function getBuffersFromGameObjects(){
-	for(var x=0;x<Object.values(syn.scenes.gameObjects[0]).length;++x){
-
-		var vtx = Array();
-		var idx = Array();	
-		var uvs = Array();
-		var nml = Array();
-		var tng = Array();
-
-		//console.log(syn.scenes.mainScene.gameObjects[x].name)
-
-		var obj = Object.values(syn.scenes.gameObjects[0])[x]
-		var ren = obj.components.renderer;
-
-		if(ren===undefined){continue;}
-
-		var model = await syn.io.getJSON(ren.modelSource);
-
-		var modelName = await obj.name;
-			
-		ren.indexCount = (0)
-
-		for(var j=0;j<model.indices.length;){
-			var cur = model.indices[j];
-
-			vtx.push(model.positions[cur*3])
-			vtx.push(model.positions[(cur*3)+1])
-			vtx.push(model.positions[(cur*3)+2])
-
-			uvs.push(model.uv[cur*3])
-			uvs.push(model.uv[cur*3+1])
-			uvs.push(model.uv[cur*3+2])
-
-			ren.indexCount += 1;
-
-			idx.push(j);
-			++j;
-		}
-
-		
-		//calculate normals
-			//if(false){ //FACE NORMALS
-			for(var j=0;j<model.indices.length;j+=3){
-				var cur = model.indices[j];
-				var cur2 = model.indices[j+1];
-				var cur3 = model.indices[j+2];
-
-				//TODO: DRY!!!
-				var v1 = syn.math.vec3.set(
-					model.positions[cur*3],
-					model.positions[cur*3+1],
-					model.positions[cur*3+2],
-				);
-	
-				var v2 = syn.math.vec3.set(
-					model.positions[(cur2)*3],
-					model.positions[(cur2)*3+1],
-					model.positions[(cur2)*3+2],
-				);
-
-				var v3 = syn.math.vec3.set(
-					model.positions[(cur3)*3],
-					model.positions[(cur3)*3+1],
-					model.positions[(cur3)*3+2],
-				);
-
-				var u = syn.math.vec3.subtract(v2,v1);
-				var v = syn.math.vec3.subtract(v3,v1);
-
-				var n = syn.math.vec3.cross(u,v)
-
-				n = syn.math.vec3.normalize(n)
-
-				nml.push(n[0])
-				nml.push(n[1])
-				nml.push(n[2])
-
-				nml.push(n[0])
-				nml.push(n[1])
-				nml.push(n[2])
-
-				nml.push(n[0])
-				nml.push(n[1])
-				nml.push(n[2])
-			}
-		//}// else { // VERTEX NORMALS
-			//for each vertex in the mesh
-			var pts = [];
-			for(var j=0;j<model.positions.length;++j){					
-				var bla = []
-
-				//get every other vertex that connects to that mesh
-				for(var k=0;k<model.indices.length;k+=3){
-					var cur = model.indices[k];
-					var cur2 = model.indices[k+1];
-					var cur3 = model.indices[k+2];
-	
-					//check if triangle has vertex
-					if(cur==j||cur2==j||cur3==j){
-						var v1 = syn.math.vec3.set(
-							model.positions[cur*3],
-							model.positions[cur*3+1],
-							model.positions[cur*3+2],
-						);
-		
-						var v2 = syn.math.vec3.set(
-							model.positions[(cur2)*3],
-							model.positions[(cur2)*3+1],
-							model.positions[(cur2)*3+2],
-						);
-		
-						var v3 = syn.math.vec3.set(
-							model.positions[(cur3)*3],
-							model.positions[(cur3)*3+1],
-							model.positions[(cur3)*3+2],
-						);
-
-						var u = syn.math.vec3.subtract(v2,v1);
-						var v = syn.math.vec3.subtract(v3,v1);
-		
-						//calculate normal of triangle
-						var n = syn.math.vec3.cross(u,v)
-
-						n=syn.math.vec3.normalize(n)		
-
-						bla.push(n)
-					}
-				}
-
-				if(bla.length>0){
-					//get average of normals and assign it to the vertex
-					pts.push(syn.math.vec3.average(bla));
-				}
-
-			}
-			for(var j=0;j<model.indices.length;++j){
-				tng.push(pts[model.indices[j]][0])
-				tng.push(pts[model.indices[j]][1])
-				tng.push(pts[model.indices[j]][2])
-			}
-
-		//}
-
-		ren.vertexBuffers={};
-		ren.vertexBuffer=(await (syn.utils.createBuffer(vtx,GPUBufferUsage.VERTEX)));
-		ren.indexBuffer=(await (syn.utils.createBuffer(idx,GPUBufferUsage.INDEX)))
-		ren.uvBuffer=(await (syn.utils.createBuffer(uvs,GPUBufferUsage.VERTEX)))
-		ren.faceNormalBuffer=(await (syn.utils.createBuffer(nml,GPUBufferUsage.VERTEX)))
-		ren.vertexNormalBuffer=(await (syn.utils.createBuffer(tng,GPUBufferUsage.VERTEX)))
-		
-	}
+export function init() {
+    initialization ??= initialize();
+    return initialization;
 }
 
-export async function createPipelines(){
+function resizeIfNeeded(current) {
+    const maxSize = device.limits.maxTextureDimension2D;
+    const width = Math.max(1, Math.min(maxSize, canvas.clientWidth));
+    const height = Math.max(1, Math.min(maxSize, canvas.clientHeight));
+    if (current.outputSize[0] === width && current.outputSize[1] === height) return;
 
-	for(var i = 0; i<pipelinePaths.length;++i){
+    if (canvas.width !== width) canvas.width = width;
+    if (canvas.height !== height) canvas.height = height;
+    current.outputSize[0] = width;
+    current.outputSize[1] = height;
+    device.queue.writeBuffer(current.outputSizeBuffer, 0, current.outputSize);
 
-		var bindGroupLayouts = []
+    const size = [Math.max(1, Math.floor(width / resolutionScale)),
+        Math.max(1, Math.floor(height / resolutionScale))];
+    const usage = GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING;
+    for (const texture of current.gBufferTextures) texture.destroy();
+    current.gBufferTextures = current.gBufferFormats.map(format =>
+        device.createTexture({ label: `G-buffer ${format}`, size, usage, format }));
+    depthTexture = current.gBufferTextures[current.gBufferTextures.length - 1];
 
-		console.log(buffers[i])
+    const [normal, albedo, relief, depth] = current.gBufferTextures.map(texture => texture.createView());
+    current.gBufferGroup = createGroup('G-buffer textures', current.gBufferLayout, [normal, albedo, depth, relief]);
+    current.gBufferPass.colorAttachments[0].view = normal;
+    current.gBufferPass.colorAttachments[1].view = albedo;
+    current.gBufferPass.colorAttachments[2].view = relief;
+    current.gBufferPass.depthStencilAttachment.view = depth;
+}
 
-		for(var j=0;j<Object.keys(buffers[i]).length;++j){
-			if(Object.values(buffers[i])[j].includeInLayout){
-				bindGroupLayouts.push(Object.values(buffers[i])[j].bindGroupLayout)
-			}
-		}
-		
-		console.log(pipelinePaths[i]+": "+bindGroupLayouts)
+function updateTransform(node, parent, current) {
+    const { position = origin, rotation = origin, scale = unitScale } = node.object.transform ?? identityTransform;
+    const { world, normal } = node;
+    quat.fromEuler(rotation[0], rotation[1], rotation[2], parent ? 'xyz' : undefined, current.rotation);
+    const local = parent ? current.localTransform : world;
+    mat4.fromRotationTranslationScale(current.rotation, position, scale, local);
+    if (parent) mat4.multiply(parent.world, local, world);
+    if (normal) {
+        if (mat4.invert(world, normal)) mat4.transpose(normal, normal);
+        else mat4.identity(normal);
+    }
+    node.parent = parent;
+    node.visit = resolved;
+}
 
-		var layout = device.createPipelineLayout({
-			bindGroupLayouts: bindGroupLayouts 
-		});
+function updateTransforms(current) {
+    const { nodes, transforms, transformStack } = current;
+    for (const node of transforms) node.visit = unvisited;
 
-		var pipeline = await syn.io.getJSON(pipelinePaths[i]);
-		var shader = await syn.io.getJSON(pipeline.shader);
+    for (const node of transforms) {
+        let length = 0;
+        let cursor = node;
+        while (cursor?.visit === unvisited) {
+            cursor.visit = pending;
+            transformStack[length++] = cursor;
+            cursor = nodes.get(cursor.object.transform?.parent);
+        }
 
+        // A missing parent or an edge back into this chain makes its last node a local root.
+        let parent = cursor?.visit === resolved ? cursor : undefined;
+        while (length > 0) {
+            const child = transformStack[--length];
+            updateTransform(child, parent, current);
+            parent = child;
+        }
+    }
+    device.queue.writeBuffer(current.modelBuffer, 0, current.modelData);
+}
 
-		//create buffers found in shader
-		for(var x=0;x<shader.vertexBuffers.length;++x){
+function updateCamera(current) {
+    const camera = current.camera?.object;
+    const { position = origin, rotation = origin } = camera?.transform ?? identityTransform;
+    const projection = current.viewProjection;
+    const fov = camera?.components?.camera?.fov ?? 45;
+    mat4.perspective(glm.toRadian(fov),
+        current.outputSize[0] / current.outputSize[1], 0.1, 1000000, projection);
+    mat4.rotateX(projection, glm.toRadian(rotation[0]), projection);
+    mat4.rotateY(projection, glm.toRadian(rotation[1]), projection);
+    mat4.rotateZ(projection, glm.toRadian(rotation[2]), projection);
+    mat4.translate(projection, position, projection);
+    const parent = current.camera?.parent;
+    if (parent && mat4.invert(parent.world, current.localTransform)) {
+        mat4.multiply(projection, current.localTransform, projection);
+    }
+    const inverse = mat4.invert(projection, current.inverseViewProjection);
+    // The inverse projection maps clip-space (0, 0, 1, 0) back to the eye.
+    current.cameraData[16] = inverse[8] / inverse[11];
+    current.cameraData[17] = inverse[9] / inverse[11];
+    current.cameraData[18] = inverse[10] / inverse[11];
+    current.cameraData[19] = 1;
+    device.queue.writeBuffer(current.cameraBuffer, 0, current.cameraData);
+    device.queue.writeBuffer(current.inverseCameraBuffer, 0, inverse);
+}
 
-			vertexBufferDescs.push(
-				{
-					attributes: shader.vertexBuffers[x].attributes,
-					arrayStride: shader.vertexBuffers[x].arrayStride,
-					stepMode: shader.vertexBuffers[x].stepMode
-				}
-			)
-		}
-		
-		await getBuffersFromGameObjects();
+function updateLights(current) {
+    const { pointLights, lightData } = current;
+    for (let i = 0; i < pointLights.length; i++) {
+        const { object, world } = pointLights[i];
+        const light = object.components?.light;
+        const offset = i * pointLightStride;
+        const validPosition = Number.isFinite(world[12]) && Number.isFinite(world[13]) && Number.isFinite(world[14]);
+        lightData[offset] = validPosition ? world[12] : 0;
+        lightData[offset + 1] = validPosition ? world[13] : 0;
+        lightData[offset + 2] = validPosition ? world[14] : 0;
+        lightData[offset + 3] = 1;
+        for (let channel = 0; channel < 3; channel++) {
+            const value = light?.color?.[channel] ?? 1;
+            const color = Number.isFinite(value) ? Math.fround(value) : 0;
+            lightData[offset + 4 + channel] = Number.isFinite(color) ? color : 0;
+        }
 
-		var vertex = device.createShaderModule({
-			code:await syn.io.getRaw(shader.vertex)});
-		var fragment = device.createShaderModule({
-			code:await syn.io.getRaw(shader.fragment)});
-			
-		var descriptor = {
-				layout: layout,
-				vertex: {
-					module: vertex,
-					entryPoint: 'main',
-					buffers: vertexBufferDescs
-				},
-				fragment: {
-					module: fragment,
-					entryPoint: 'main',
-					targets: pipeline.targets
-				},
-				primitive: {
-					frontFace: 'cw',
-					cullMode: pipeline.cullMode,
-					topology: 'triangle-list'
-				},
-		}
+        const value = light?.radius ?? defaultLightRadius;
+        const radius = Number.isFinite(value) ? Math.fround(value) : 0;
+        const active = light?.type === 'point' && light.enabled !== false && validPosition && radius > 0 && Number.isFinite(radius);
+        lightData[offset + 7] = active ? radius : 0;
+    }
+    device.queue.writeBuffer(current.lightBuffer, 0, lightData);
+}
 
-		if(pipeline.depthStencil!=null){
-			descriptor.depthStencil= {
-				depthWriteEnabled: true,
-				depthCompare: "less",
-				format: 'depth24plus',
-				depthBias: 0,
-				depthBiasSlopeScale: 0,
-				depthBiasClamp: 0
-			}
-		}
+export function render(time = Date.now()) {
+    const current = state;
+    if (!current) return;
 
-		pipelines[pipeline.name]=(
-			await device.createRenderPipeline(descriptor)
-		);
+    resizeIfNeeded(current);
+    update(time);
+    updateTransforms(current);
+    updateCamera(current);
+    updateLights(current);
 
-		console.log(pipelines[pipeline.name])
-	}
+    const encoder = device.createCommandEncoder({ label: 'SYN frame' });
+    current.shadows.render(encoder, current.draws, current.lightData);
+
+    const geometry = encoder.beginRenderPass(current.gBufferPass);
+    geometry.setPipeline(current.gBufferPipeline);
+    geometry.setBindGroup(2, current.cameraGroup);
+    for (const { mesh, modelGroup, materialGroup } of current.draws) {
+        geometry.setBindGroup(0, modelGroup);
+        geometry.setBindGroup(1, materialGroup);
+        geometry.setVertexBuffer(0, mesh.vertexBuffer);
+        geometry.setVertexBuffer(1, mesh.uvBuffer);
+        geometry.setVertexBuffer(2, mesh.vertexNormalBuffer);
+        geometry.setIndexBuffer(mesh.indexBuffer, mesh.indexFormat);
+        geometry.drawIndexed(mesh.indexCount);
+    }
+    geometry.end();
+
+    contextTexture = context.getCurrentTexture();
+    current.deferredPass.colorAttachments[0].view = contextTexture.createView();
+    const lighting = encoder.beginRenderPass(current.deferredPass);
+    lighting.setPipeline(current.deferredPipeline);
+    lighting.setBindGroup(0, current.lightingCameraGroup);
+    lighting.setBindGroup(1, current.gBufferGroup);
+    lighting.setBindGroup(2, current.lightGroup);
+    lighting.draw(6);
+    lighting.end();
+
+    current.submission[0] = encoder.finish();
+    device.queue.submit(current.submission);
+}
+
+function frame() {
+    render();
+    if (state) frameId = requestAnimationFrame(frame);
 }

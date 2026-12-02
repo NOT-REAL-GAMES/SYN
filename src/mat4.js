@@ -1,7 +1,6 @@
 import * as math from './math.js'
 
-export function perspective(fovy, aspect, near, far) {
-    var out = new Float32Array(16);
+export function perspective(fovy, aspect, near, far, out = new Float32Array(16)) {
     const f = 1.0 / Math.tan(fovy / 2);
     out[0] = f / aspect;
     out[1] = 0;
@@ -28,8 +27,7 @@ export function perspective(fovy, aspect, near, far) {
     return out;
   }
 
-  export function translate(a,v) {
-    var out = new Float32Array(16);
+  export function translate(a, v, out = new Float32Array(16)) {
     let x = v[0],
       y = v[1],
       z = v[2];
@@ -37,7 +35,7 @@ export function perspective(fovy, aspect, near, far) {
     let a10, a11, a12, a13;
     let a20, a21, a22, a23;
   
-    if (this === out) {
+    if (a === out) {
       out[12] = a[0] * x + a[4] * y + a[8] * z + a[12];
       out[13] = a[1] * x + a[5] * y + a[9] * z + a[13];
       out[14] = a[2] * x + a[6] * y + a[10] * z + a[14];
@@ -78,8 +76,7 @@ export function perspective(fovy, aspect, near, far) {
     return out;
   }
 
-  export function identity() {
-    var out = create();
+  export function identity(out = create()) {
     out[0] = 1;
     out[1] = 0;
     out[2] = 0;
@@ -99,8 +96,7 @@ export function perspective(fovy, aspect, near, far) {
     return out;
   }
 
-  export function multiply(a, b) {
-    var out = new Float32Array(16);
+  export function multiply(a, b, out = new Float32Array(16)) {
     let a00 = a[0],
       a01 = a[1],
       a02 = a[2],
@@ -178,7 +174,7 @@ export function perspective(fovy, aspect, near, far) {
     return out;
   }
 
-  export function rotateX(a, rad) {
+  export function rotateX(a, rad, out = create()) {
     let s = Math.sin(rad);
     let c = Math.cos(rad);
     let a10 = a[4];
@@ -190,8 +186,6 @@ export function perspective(fovy, aspect, near, far) {
     let a22 = a[10];
     let a23 = a[11];
   
-    var out = create();
-
     if (a !== out) {
       // If the source and destination differ, copy the unchanged rows
       out[0] = a[0];
@@ -217,7 +211,7 @@ export function perspective(fovy, aspect, near, far) {
   }
   
 
-  export function rotateY(a, rad) {
+  export function rotateY(a, rad, out = create()) {
     let s = Math.sin(rad);
     let c = Math.cos(rad);
     let a00 = a[0];
@@ -229,8 +223,6 @@ export function perspective(fovy, aspect, near, far) {
     let a22 = a[10];
     let a23 = a[11];
 
-    var out = create();
-  
     if (a !== out) {
       // If the source and destination differ, copy the unchanged rows
       out[4] = a[4];
@@ -255,7 +247,7 @@ export function perspective(fovy, aspect, near, far) {
     return out;
   }
 
-  export function rotateZ(a, rad) {
+  export function rotateZ(a, rad, out = create()) {
     let s = Math.sin(rad);
     let c = Math.cos(rad);
     let a00 = a[0];
@@ -267,8 +259,6 @@ export function perspective(fovy, aspect, near, far) {
     let a12 = a[6];
     let a13 = a[7];
   
-    var out = create();
-
     if (a !== out) {
       // If the source and destination differ, copy the unchanged last row
       out[8] = a[8];
@@ -294,9 +284,8 @@ export function perspective(fovy, aspect, near, far) {
   }
   
 
-  export function transpose(a) {
+  export function transpose(a, out = create()) {
     // If we are transposing ourselves we can skip a few steps but have to cache some values
-    var out = create();
     if (out === a) {
       let a01 = a[1],
         a02 = a[2],
@@ -339,8 +328,7 @@ export function perspective(fovy, aspect, near, far) {
     return out;
   }
 
-  export function invert(a) {
-    var out = create()
+  export function invert(a, out = create()) {
     let a00 = a[0],
       a01 = a[1],
       a02 = a[2],
@@ -421,7 +409,7 @@ export function perspective(fovy, aspect, near, far) {
     return out;
   }
 
-  export function fromRotationTranslationScale(q, v, s) {
+  export function fromRotationTranslationScale(q, v, s, out = create()) {
     // Quaternion math
     let x = q[0],
       y = q[1],
@@ -444,8 +432,6 @@ export function perspective(fovy, aspect, near, far) {
     let sy = s[1];
     let sz = s[2];
 
-    var out = create();
-  
     out[0] = (1 - (yy + zz)) * sx;
     out[1] = (xy + wz) * sx;
     out[2] = (xz - wy) * sx;
